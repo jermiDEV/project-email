@@ -5,6 +5,196 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Тест email-интеграций</title>
   <meta name="description" content="Статическая страница для тестирования email-интеграций">
+  <style>
+    :root {
+      color-scheme: light;
+      font: 16px/1.5 system-ui, sans-serif;
+      color: #17243b;
+      background: #f0f4fa;
+    }
+
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { width: min(60rem, calc(100% - 2rem)); margin: 4rem auto; }
+    h1 { margin: 0; font-size: clamp(1.75rem, 5vw, 2.75rem); line-height: 1.15; }
+    h2 { margin: 0 0 1rem; font-size: 1.25rem; }
+    header p { margin: .75rem 0 1.75rem; color: #475569; }
+    .layout { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+    .panel { padding: clamp(1rem, 4vw, 1.5rem); background: white; border: 1px solid #d5deed; border-radius: 1rem; }
+    label { display: block; font-weight: 600; margin-bottom: .35rem; }
+    select, button { width: 100%; min-height: 2.75rem; font: inherit; border-radius: .5rem; }
+    select { background: white; border: 1px solid #8898b0; color: inherit; padding: .5rem; }
+    .field { margin-bottom: 1rem; }
+    dl { display: grid; gap: .55rem; margin: 0 0 1.25rem; }
+    dl div { display: grid; grid-template-columns: 7rem minmax(0, 1fr); gap: .5rem; }
+    dt { color: #475569; }
+    dd { margin: 0; overflow-wrap: anywhere; }
+    button { border: 0; background: #214ee4; color: white; padding: .55rem; font-weight: 600; cursor: pointer; }
+    button:hover { background: #193cc0; }
+    :focus-visible { outline: 3px solid #214ee4; outline-offset: 3px; }
+    #form-feedback { min-height: 1.5rem; margin: .65rem 0 0; color: #475569; }
+    #result { border-left: .25rem solid #8898b0; padding: .75rem 1rem; background: #f8fafc; border-radius: .5rem; }
+    #result[data-state="success"] { border-color: #15803d; background: #f0fdf4; }
+    #result[data-state="error"] { border-color: #b91c1c; background: #fef2f2; }
+    #result-title { margin: 0 0 .45rem; font-weight: 700; }
+    #result-message { margin: 0; }
+    #result-details { margin: .8rem 0 0; }
+    [hidden] { display: none !important; }
+
+    @media (max-width: 44rem) {
+      main { margin: 2rem auto; }
+      .layout { grid-template-columns: 1fr; }
+    }
+  </style>
 </head>
-<body></body>
+<body>
+  <main>
+    <header>
+      <h1>Проверка email-уведомлений</h1>
+      <p>Смена статуса тестовой заявки запускает имитацию отправки письма.</p>
+    </header>
+
+    <div class="layout">
+      <section class="panel" aria-labelledby="request-heading">
+        <h2 id="request-heading">Тестовая заявка</h2>
+        <form id="request-form">
+          <div class="field">
+            <label for="request">Заявка</label>
+            <select id="request"></select>
+          </div>
+          <dl>
+            <div><dt>Email</dt><dd id="recipient"></dd></div>
+            <div><dt>Статус</dt><dd id="current-status"></dd></div>
+          </dl>
+          <div class="field">
+            <label for="next-status">Новый статус</label>
+            <select id="next-status"></select>
+          </div>
+          <div class="field">
+            <label for="outcome">Режим имитации</label>
+            <select id="outcome">
+              <option value="success">Успешная отправка</option>
+              <option value="error">Ошибка отправки</option>
+            </select>
+          </div>
+          <button type="submit">Применить статус</button>
+          <p id="form-feedback" role="status"></p>
+        </form>
+      </section>
+
+      <section class="panel" aria-labelledby="result-heading">
+        <h2 id="result-heading">Результат отправки</h2>
+        <div id="result" role="status" aria-atomic="true">
+          <p id="result-title">Отправки ещё не было</p>
+          <p id="result-message">Измените статус заявки, чтобы увидеть результат.</p>
+          <dl id="result-details" hidden>
+            <div><dt>Email</dt><dd id="result-recipient"></dd></div>
+            <div><dt>Переход</dt><dd id="result-transition"></dd></div>
+            <div><dt id="result-time-label">Время отправки</dt><dd><time id="result-time"></time></dd></div>
+          </dl>
+        </div>
+      </section>
+    </div>
+  </main>
+
+  <script>
+    const statuses = {
+      new: 'Новая',
+      in_progress: 'В работе',
+      completed: 'Завершена',
+      rejected: 'Отклонена',
+    };
+
+    const requests = [
+      { id: 'TEST-001', title: 'Доступ к кабинету', email: 'access@example.test', status: 'new' },
+      { id: 'TEST-002', title: 'Обновление профиля', email: 'profile@example.test', status: 'in_progress' },
+      { id: 'TEST-003', title: 'Дубликат обращения', email: 'duplicate@example.test', status: 'new' },
+    ];
+
+    const requestSelect = document.getElementById('request');
+    const nextStatusSelect = document.getElementById('next-status');
+    const outcomeSelect = document.getElementById('outcome');
+    const feedback = document.getElementById('form-feedback');
+    const resultBlock = document.getElementById('result');
+    const resultDetails = document.getElementById('result-details');
+    const resultTime = document.getElementById('result-time');
+    const latestResults = new Map();
+    const dateFormat = new Intl.DateTimeFormat('ru-RU', {
+      dateStyle: 'medium',
+      timeStyle: 'medium',
+    });
+
+    function simulateNotification({ requestId, email, fromStatus, toStatus }, outcome) {
+      return {
+        requestId,
+        email,
+        fromStatus,
+        toStatus,
+        outcome,
+        attemptedAt: new Date().toISOString(),
+      };
+    }
+
+    function renderResult(result) {
+      resultBlock.dataset.state = result?.outcome ?? 'idle';
+      resultDetails.hidden = !result;
+      if (!result) {
+        document.getElementById('result-title').textContent = 'Отправки ещё не было';
+        document.getElementById('result-message').textContent = 'Измените статус заявки, чтобы увидеть результат.';
+        return;
+      }
+
+      const succeeded = result.outcome === 'success';
+      document.getElementById('result-title').textContent = succeeded ? 'Успешно' : 'Ошибка отправки';
+      document.getElementById('result-message').textContent = succeeded
+        ? 'Отправка уведомления успешно имитирована.'
+        : 'Тестовый почтовый сервис отклонил отправку. Статус заявки обновлён.';
+      document.getElementById('result-recipient').textContent = result.email;
+      document.getElementById('result-transition').textContent =
+        `${statuses[result.fromStatus]} → ${statuses[result.toStatus]}`;
+      document.getElementById('result-time-label').textContent = succeeded ? 'Время отправки' : 'Время попытки';
+      resultTime.dateTime = result.attemptedAt;
+      resultTime.textContent = dateFormat.format(new Date(result.attemptedAt));
+    }
+
+    function renderRequest() {
+      const request = requests.find(({ id }) => id === requestSelect.value);
+      document.getElementById('recipient').textContent = request.email;
+      document.getElementById('current-status').textContent = statuses[request.status];
+      nextStatusSelect.value = request.status;
+      feedback.textContent = '';
+      renderResult(latestResults.get(request.id));
+    }
+
+    for (const { id, title } of requests) {
+      requestSelect.add(new Option(`${id} · ${title}`, id));
+    }
+    for (const [value, label] of Object.entries(statuses)) {
+      nextStatusSelect.add(new Option(label, value));
+    }
+
+    requestSelect.addEventListener('change', renderRequest);
+    document.getElementById('request-form').addEventListener('submit', (event) => {
+      event.preventDefault();
+      const request = requests.find(({ id }) => id === requestSelect.value);
+      const toStatus = nextStatusSelect.value;
+      if (request.status === toStatus) {
+        feedback.textContent = 'Статус не изменился. Новая попытка отправки не нужна.';
+        return;
+      }
+
+      const result = simulateNotification({
+        requestId: request.id,
+        email: request.email,
+        fromStatus: request.status,
+        toStatus,
+      }, outcomeSelect.value);
+      request.status = toStatus;
+      latestResults.set(request.id, result);
+      renderRequest();
+    });
+
+    renderRequest();
+  </script>
+</body>
 </html>
